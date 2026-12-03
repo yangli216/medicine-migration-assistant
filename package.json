@@ -1,6 +1,6 @@
 {
   "name": "guided-migration-prototype",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "desktop:dev": "tauri dev",
     "desktop:build": "npm run prepare:oracle-driver && tauri build",
     "preview": "vite preview",
-    "test": "node --test tests/transforms.test.mjs tests/dictionary.test.mjs tests/field-mapping-status.test.mjs tests/inventory-mapping.test.mjs tests/inventory-medicine-matching.test.mjs tests/inventory-trial-migration.test.mjs tests/source-dictionary-overrides.test.mjs tests/trial-migration.test.mjs tests/app-smoke.test.mjs",
+    "test": "node --test tests/excel-import.test.mjs tests/standard-excel.test.mjs tests/transforms.test.mjs tests/dictionary.test.mjs tests/field-mapping-status.test.mjs tests/inventory-mapping.test.mjs tests/inventory-medicine-matching.test.mjs tests/inventory-trial-migration.test.mjs tests/source-dictionary-overrides.test.mjs tests/trial-migration.test.mjs tests/app-smoke.test.mjs",
     "test:drivers": "node --test tests/driver-delivery.test.mjs",
     "prepare:oracle-driver": "node scripts/prepare-oracle-windows-driver.mjs",
     "verify:oracle-driver": "node scripts/prepare-oracle-windows-driver.mjs --verify",
@@ -22,6 +22,8 @@
     "@phosphor-icons/react": "^2.1.10",
     "@tauri-apps/api": "^2.11.1",
     "@vitejs/plugin-react": "5.0.4",
+    "exceljs": "^4.4.0",
+    "jszip": "^3.10.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "vite": "6.4.2"

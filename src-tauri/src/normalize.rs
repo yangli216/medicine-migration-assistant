@@ -637,6 +637,14 @@ pub fn validate(data: &Map<String, Value>) -> Vec<String> {
         }
     }
     positive_number(data, "unitSaleFactor", "包装系数", false, &mut errors);
+    if !blank_at(data, "unitSaleFactor") {
+        let factor = data.get("unitSaleFactor").map(value_text).unwrap_or_default();
+        if !factor.parse::<i64>().map(|n| n > 0).unwrap_or(false) {
+            errors.push("包装系数必须是正整数".into());
+        }
+    }
+    positive_number(data, "dose", "制剂剂量", false, &mut errors);
+    positive_number(data, "dftDoseOnce", "默认一次用量", true, &mut errors);
     positive_number(data, "pricePur", "进货价格", true, &mut errors);
     positive_number(data, "priceSale", "零售价格", true, &mut errors);
     positive_number(data, "limitAntiDay", "抗菌药物限用天数", true, &mut errors);
@@ -1003,9 +1011,9 @@ fn positive_number(
         .get(key)
         .map(value_text)
         .unwrap_or_default()
-        .parse::<f64>()
+        .parse::<rust_decimal::Decimal>()
     {
-        Ok(number) if (allow_zero && number >= 0.0) || (!allow_zero && number > 0.0) => {}
+        Ok(number) if (allow_zero && number >= rust_decimal::Decimal::ZERO) || (!allow_zero && number > rust_decimal::Decimal::ZERO) => {}
         Ok(_) => errors.push(format!(
             "{}{}",
             label,
@@ -1212,6 +1220,24 @@ mod tests {
         assert!(product_errors
             .iter()
             .any(|item| item.contains("零售包装单位")));
+    }
+
+    #[test]
+    fn validates_selected_numeric_dose_before_target_write() {
+        let mut data = json!({
+            "naMed":"复方测试药品", "sdMed":"3", "idCstmg":"66aa10244f0d4826ac110001",
+            "sdDose":"1", "unitPre":"支", "dose":"1/5", "unitDose":"ml"
+        }).as_object().unwrap().clone();
+        assert!(validate(&data).iter().any(|error| error.contains("制剂剂量必须是数字")));
+        data.insert("dose".into(), json!("5"));
+        assert!(validate(&data).is_empty());
+        for invalid in ["NaN", "Infinity", "-1", "0", "复方"] {
+            data.insert("dose".into(), json!(invalid));
+            assert!(validate(&data).iter().any(|error| error.contains("制剂剂量")), "{invalid}");
+        }
+        data.insert("dose".into(), json!("5"));
+        data.insert("unitSaleFactor".into(), json!("1.5"));
+        assert!(validate(&data).iter().any(|error| error.contains("包装系数必须是正整数")));
     }
 
     #[test]

@@ -237,6 +237,10 @@ export function App() {
   const [sourceName, setSourceName] = useState("尚未选择数据源");
   const [sourceDescription, setSourceDescription] = useState("");
   const [rows, setRows] = useState([]);
+  const [excelWorkbook, setExcelWorkbook] = useState(null);
+  const [excelFileName, setExcelFileName] = useState("");
+  const [excelImportSummary, setExcelImportSummary] = useState(null);
+  const [excelImportDraft, setExcelImportDraft] = useState(null);
   const [columns, setColumns] = useState([]);
   const [columnMetadata, setColumnMetadata] = useState({});
   const [sourceDictionaryOverrides, setSourceDictionaryOverrides] = useState({});
@@ -940,6 +944,16 @@ export function App() {
 
   function acceptData(data, name, options = {}) {
     if (!data.length) return fail("文件中没有可识别的数据行");
+    if (data.length > 10000) return fail("单批最多10,000行，请拆分后导入");
+    setBatchDetail(null);
+    setTrialRowId("");
+    setOverwritePreview(null);
+    setSelectedOverwriteRowIds([]);
+    setValidationFieldContext(null);
+    if (!options.standardExcel) {
+      setExcelImportSummary(null);
+      setExcelWorkbook(null);
+    }
     const detectedColumns = Object.keys(data[0]);
     const metadataByName = Object.fromEntries(
       (options.columnMetadata || []).map((item) => [item.name, item]),
@@ -987,6 +1001,10 @@ export function App() {
         .sort((a, b) => b.score - a.score)[0];
       if (best?.score >= 55) auto[field.key] = best.column;
     });
+    for (const [target, source] of Object.entries(options.suggestedMapping || {})) {
+      if (!source) delete auto[target];
+      else if (mappingColumns.includes(source)) auto[target] = source;
+    }
     if (
       options.phis27Preset &&
       mappingColumns.includes("PRE_UNIT") &&
@@ -1030,6 +1048,14 @@ export function App() {
           rules: restoredRules,
         })
       : restoredRules;
+    if (options.standardExcel) {
+      for (const field of targetFields.filter((f) => f.dictionaryId && auto[f.key])) {
+        const dictionary = dictionariesById[field.dictionaryId];
+        if (!dictionary) continue;
+        const values = buildDictionaryValueMappings(data.map((row) => row[auto[field.key]]), dictionary.items, metadataByName[auto[field.key]]?.sourceDictionary?.items || []);
+        if (Object.keys(values).length) effectiveRules[field.key] = { ...effectiveRules[field.key], valueMappingsText: mergeValueMappingText(effectiveRules[field.key]?.valueMappingsText, values) };
+      }
+    }
     setMapping(auto);
     setRules(effectiveRules);
     setPhis27MappingStatus(
@@ -1049,15 +1075,40 @@ export function App() {
   }
 
   async function loadFile(file) {
+    if (busy === "file") return;
+    setBusy("file");
     try {
-      const text = await file.text();
-      const data = file.name.toLowerCase().endsWith(".json")
-        ? JSON.parse(text)
-        : parseCsv(text);
-      acceptData(Array.isArray(data) ? data : data.rows || [], file.name);
+      if (file.size > 30 * 1024 * 1024) throw new Error("文件超过30MB，请拆分工作簿后导入");
+      if (file.name.toLowerCase().endsWith(".xlsx")) {
+        const buffer = await file.arrayBuffer();
+        const workbook = await new Promise((resolve, reject) => {
+          const worker = new Worker(new URL("./excelImport.worker.js", import.meta.url), { type: "module" });
+          worker.onmessage = ({ data }) => { worker.terminate(); data.error ? reject(new Error(data.error)) : resolve(data.workbook); };
+          worker.onerror = () => { worker.terminate(); reject(new Error("Excel读取失败，请检查文件是否损坏或包含密码保护")); };
+          worker.postMessage(buffer, [buffer]);
+        });
+        setExcelWorkbook(workbook);
+        setExcelImportDraft(null);
+        setExcelFileName(file.name);
+        setExcelImportSummary(null);
+      } else {
+        const text = await file.text();
+        const data = file.name.toLowerCase().endsWith(".json")
+          ? JSON.parse(text)
+          : parseCsv(text);
+        acceptData(Array.isArray(data) ? data : data.rows || [], file.name);
+      }
     } catch (error) {
       fail(`文件解析失败：${error.message}`);
+    } finally {
+      setBusy("");
     }
+  }
+
+  function acceptExcelData(result, config) {
+    const name = `${excelFileName} · ${config.sheetNames.join("、")}`;
+    acceptData(result.rows, name, { ...result, standardExcel: !result.generic, description: result.generic ? name : `标准Excel解析:${name}` });
+    if (!result.generic) setExcelImportSummary(result.summary);
   }
 
   async function loadDatabase() {
@@ -2518,6 +2569,13 @@ export function App() {
         <MedicineSourceScreen
           context={{
             acceptData,
+            acceptExcelData,
+            excelWorkbook,
+            excelFileName,
+            excelImportDraft,
+            setExcelImportDraft,
+            setExcelWorkbook,
+            dictionariesById,
             busy,
             databaseConnections,
             databaseDrivers,
@@ -2565,6 +2623,7 @@ export function App() {
             medicinePreviewLabels,
             phis27MappingStatus,
             rows,
+            excelImportSummary,
             setSourceKey,
             setStep,
             sourceDescription,
@@ -2860,7 +2919,7 @@ export function App() {
               <div className="preview-conversion">
                 <div>
                   <span>
-                    二系列来源值
+                    {isPhis27Source(sourceDescription) ? "二系列来源值" : excelImportSummary ? "Excel来源值" : "来源值"}
                     {currentMappingPreview?.sourceDictionaryName
                       ? ` · ${currentMappingPreview.sourceDictionaryName}`
                       : ""}

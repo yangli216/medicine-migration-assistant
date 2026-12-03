@@ -11,6 +11,7 @@ function validationMedicineName(row) {
     row.rawData?.drugName,
     row.rawData?.medicineName,
     row.rawData?.YPMC,
+    row.rawData?.药品名称,
   ];
   const name = candidates.find(
     (value) => value !== null && value !== undefined && String(value).trim(),

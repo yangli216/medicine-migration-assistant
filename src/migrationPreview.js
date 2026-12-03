@@ -122,22 +122,23 @@ export function medicineSampleContext(row, metadata = {}) {
     "YPSX",
     "DOSE_FORM",
     "sdDose",
+    "剂型",
   ]);
   return [
-    ["药品名称", firstPresentValue(row, ["DRUG_NAME", "YPMC", "GENERIC_NAME", "naMed"])],
-    ["制剂规格", firstPresentValue(row, ["SPEC", "YPGG", "DRUG_SPEC", "spec"])],
+    ["药品名称", firstPresentValue(row, ["DRUG_NAME", "YPMC", "GENERIC_NAME", "naMed", "药品名称"])],
+    ["制剂规格", firstPresentValue(row, ["SPEC", "YPGG", "DRUG_SPEC", "spec", "完整制剂规格"])],
     ["剂型", formCode ? sourceValueLabel(formCode, metadata.FORM_CODE) : ""],
-    ["制剂单位", firstPresentValue(row, ["PRE_UNIT", "YPDW", "MIN_UNIT", "unitPre"])],
-    ["生产厂家", firstPresentValue(row, ["FACTORY_NAME", "CDMC", "MANUFACTURER", "naFac"])],
-    ["商品名", firstPresentValue(row, ["PRODUCT_NAME", "YBSPMC", "BRAND_NAME", "naMedPro"])],
+    ["制剂单位", firstPresentValue(row, ["PRE_UNIT", "YPDW", "MIN_UNIT", "unitPre", "制剂单位"])],
+    ["生产厂家", firstPresentValue(row, ["FACTORY_NAME", "CDMC", "MANUFACTURER", "naFac", "生产厂家"])],
+    ["商品名", firstPresentValue(row, ["PRODUCT_NAME", "YBSPMC", "BRAND_NAME", "naMedPro", "商品名"])],
   ].filter(([, value]) => value);
 }
 
 export function medicineSampleLabel(row, index) {
-  const name = firstPresentValue(row, ["DRUG_NAME", "YPMC", "GENERIC_NAME", "naMed"]);
-  const spec = firstPresentValue(row, ["SPEC", "YPGG", "DRUG_SPEC", "spec"]);
-  const factory = firstPresentValue(row, ["FACTORY_NAME", "CDMC", "MANUFACTURER", "naFac"]);
-  const sourceKey = firstPresentValue(row, ["SOURCE_KEY", "_sourceKey"]);
+  const name = firstPresentValue(row, ["DRUG_NAME", "YPMC", "GENERIC_NAME", "naMed", "药品名称"]);
+  const spec = firstPresentValue(row, ["SPEC", "YPGG", "DRUG_SPEC", "spec", "完整制剂规格"]);
+  const factory = firstPresentValue(row, ["FACTORY_NAME", "CDMC", "MANUFACTURER", "naFac", "生产厂家"]);
+  const sourceKey = firstPresentValue(row, ["SOURCE_KEY", "_sourceKey", "来源唯一键"]);
   return [
     `第 ${index + 1} 行`,
     name || "未命名药品",

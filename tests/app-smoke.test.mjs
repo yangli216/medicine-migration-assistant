@@ -113,6 +113,7 @@ test("all dropdowns use the searchable combobox and medicine previews use busine
     "MigrationHistory.jsx",
     "MigrationResults.jsx",
     "PrimaryFlowScreens.jsx",
+    "ExcelImportReview.jsx",
     "migrationFields.js",
     "fieldMappingStatus.js",
     "migrationPreview.js",

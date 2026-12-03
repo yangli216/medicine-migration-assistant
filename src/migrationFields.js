@@ -13,7 +13,7 @@ export const targetFields = [
     required: true,
     group: "基本信息",
     hint: "以当前租户 rbmh.base.med.articleType 实时字典为准",
-    aliases: ["DRUG_TYPE", "SD_MED", "YPLX", "物品类型"],
+    aliases: ["DRUG_TYPE", "SD_MED", "YPLX", "物品类型", "药品类型名称"],
     dictionaryId: "rbmh.base.med.articleType",
   },
   {
@@ -123,7 +123,7 @@ export const targetFields = [
     required: false,
     group: "厂家商品",
     hint: "厂家主键为空时用于精确匹配",
-    aliases: ["FACTORY_NAME", "MANUFACTURER", "SCCJ", "生产厂家"],
+    aliases: ["FACTORY_NAME", "MANUFACTURER", "SCCJ", "生产厂家", "生产企业"],
   },
   {
     key: "naFacShort",

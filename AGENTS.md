@@ -10,6 +10,10 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 
 ## Product direction
 
+- Standard medicine imports must accept multi-sheet Excel medicine directories, keep platform/dictionary/raw-reference sheets out of the medicine batch, and show row-level source-format issues with the real worksheet and Excel row. Preserve original values and parsing/selection evidence in local source audit.
+- For compound Excel doses separated by `/` (including full-width `／`), pair amount and unit by their original position and let the integrator select the prescribing measure; default to the first item only when that first amount/unit pair is valid. Never calculate a division, drop empty positions, align different-length lists, or silently move to another component. Keep the complete original specification, and let a selected component update both dose and dose unit consistently through previews and target writes.
+- In standard Excel batches, require an explicit prescription-status mapping before writes instead of applying the generic nonprescription default to missing Excel values. Reaccepting edited Excel data must invalidate any prepared batch and its trial state.
+
 - The selected concept is the third generated direction: a guided migration assistant for non-expert integrators.
 - Preserve the plain-language, one-decision-per-screen flow, mint/teal healthcare visual system, smart field recommendations, immediate sample preview, and optional expert-mode escape hatch.
 - The core prototype path is: select a suggested legacy field, inspect or resolve the data-quality warning, confirm the mapping, and continue to the next required field.

@@ -26,6 +26,7 @@ import {
 } from "./DatabaseConnections";
 import { DataTable } from "./MigrationResults";
 import { SearchableSelect } from "./SearchableSelect";
+import { ExcelImportReview } from "./ExcelImportReview";
 
 function isPhis27Source(description) {
   return description.startsWith("二系列phis内置模板:");
@@ -413,6 +414,13 @@ export function TaskSelectionScreen({ context }) {
 export function MedicineSourceScreen({ context }) {
   const {
     acceptData,
+    acceptExcelData,
+    excelWorkbook,
+    excelFileName,
+    excelImportDraft,
+    setExcelImportDraft,
+    setExcelWorkbook,
+    dictionariesById,
     busy,
     databaseConnections,
     databaseDrivers,
@@ -459,7 +467,7 @@ export function MedicineSourceScreen({ context }) {
         <span className="eyebrow">第 3 步 · 数据来源</span>
         <h1>三方数据从哪里来？</h1>
         <p>
-          可以直接连接老数据库，也可以导入 CSV / JSON
+          可以直接连接老数据库，也可以导入 Excel / CSV / JSON
           文件。数据库模式只执行只读查询。
         </p>
       </div>
@@ -489,23 +497,23 @@ export function MedicineSourceScreen({ context }) {
       </button>
     </div>
     {sourceMode === "file" ? (
+      excelWorkbook ? <ExcelImportReview key={excelFileName + JSON.stringify(excelWorkbook.sheets.map((s) => [s.name, s.totalRows]))} workbook={excelWorkbook} fileName={excelFileName} draft={excelImportDraft} onDraftChange={setExcelImportDraft} onAccept={acceptExcelData} onCancel={() => setExcelWorkbook(null)} doseForms={(dictionariesById?.["rbmh.base.med.doseType"]?.items || []).map((i) => i.text || i.na).filter(Boolean)} /> :
       <div
         className="upload-zone"
-        onClick={() => fileInput.current?.click()}
+        onClick={() => busy !== "file" && fileInput.current?.click()}
       >
         <input
           ref={fileInput}
           type="file"
-          accept=".csv,.json"
+          accept=".csv,.json,.xlsx"
+          disabled={busy === "file"}
           hidden
-          onChange={(event) =>
-            event.target.files?.[0] && loadFile(event.target.files[0])
-          }
+          onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) loadFile(file); }}
         />
         <UploadSimple size={44} weight="duotone" />
-        <h2>选择三方数据文件</h2>
-        <p>支持 UTF-8 CSV、JSON；首行作为字段名，单批最多 10,000 行</p>
-        <button className="button button--primary">选择文件</button>
+        <h2>{busy === "file" ? "正在解析Excel，请稍候…" : "选择三方数据文件"}</h2>
+        <p>支持 Excel（.xlsx）、UTF-8 CSV、JSON；首行作为字段名，单批最多 10,000 行</p>
+        <button className="button button--primary" disabled={busy === "file"}>{busy === "file" ? "正在读取" : "选择文件"}</button>
       </div>
     ) : (
       <div className="source-db-layout">
@@ -738,6 +746,7 @@ export function SourceRecognitionScreen({ context }) {
     medicinePreviewLabels,
     phis27MappingStatus,
     rows,
+    excelImportSummary,
     setSourceKey,
     setStep,
     sourceDescription,
@@ -754,6 +763,7 @@ export function SourceRecognitionScreen({ context }) {
       <div>
         <span className="eyebrow">第 4 步 · 识别数据</span>
         <h1>确认要迁移的数据范围</h1>
+        <button className="button button--secondary button--compact" onClick={() => setStep(1)}><ArrowLeft size={15} />返回选择任务</button>
         <p>
           系统已读取数据。请选择能代表三方记录唯一性的字段，它只用于追溯，不会作为新表主键。
         </p>
@@ -792,7 +802,7 @@ export function SourceRecognitionScreen({ context }) {
       <Field label="三方记录唯一标识">
         <SearchableSelect
           ariaLabel="三方记录唯一标识"
-          disabled={isPhis27Source(sourceDescription)}
+          disabled={isPhis27Source(sourceDescription) || Boolean(excelImportSummary)}
           value={sourceKey}
           onChange={setSourceKey}
           options={columns.map((column) => ({
@@ -808,6 +818,7 @@ export function SourceRecognitionScreen({ context }) {
         </small>
       </Field>
     </div>
+    {excelImportSummary && <div className="legacy-base-note"><Info size={18} /><span>Excel已读取{excelImportSummary.included}行，排除{excelImportSummary.excluded}行；识别{excelImportSummary.compounds}行复方，其中{excelImportSummary.compoundSelected}行已有有效剂量选择。{excelImportSummary.errors}行来源格式或必填项待修正，后续按实际目标字典和必填规则再次校验。</span><button className="button button--secondary button--compact" onClick={() => setStep(2)}>返回Excel预检</button></div>}
     {isPhis27Source(sourceDescription) && (
       <div className="legacy-base-note mapping-profile-note">
         <FloppyDisk size={17} weight="fill" />
@@ -838,7 +849,7 @@ export function SourceRecognitionScreen({ context }) {
       columns={columns}
       rows={rows}
       preferredColumns={
-        sourceName.startsWith("二系列phis")
+        excelImportSummary ? ["药品名称", "完整制剂规格", "剂型", "制剂单位", "选用制剂剂量", "选用剂量单位", "生产厂家", "商品名"] : sourceName.startsWith("二系列phis")
           ? medicinePreviewColumns
           : []
       }

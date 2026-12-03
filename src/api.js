@@ -1380,6 +1380,11 @@ function mockPrepare(request) {
         request.costMergeMappings?.[`${normalized.sdMed ?? ""}`] || null;
     }
     const errors = [];
+    if (Object.hasOwn(raw, "_excelDoseAudit") && !`${normalized.fgMedRx ?? ""}`.trim()) errors.push("处方药标志未确认；请为Excel药品明确映射处方药/非处方药，不会按空值默认写入");
+    if (Object.hasOwn(raw, "_excelDoseAudit")) {
+      try { if (/[\/／]/.test(JSON.parse(raw._excelDoseAudit).originalDose || "") && !`${normalized.spec ?? ""}`.trim()) errors.push("制剂规格不能为空；Excel复方选择单项剂量后仍须保留完整制剂规格"); }
+      catch { errors.push("Excel剂量解析记录无效，请重新读取来源文件"); }
+    }
     ["naMed", "sdMed", "idCstmg", "sdDose", "unitPre"].forEach((key) => {
       if (
         normalized[key] === undefined ||
@@ -1401,6 +1406,17 @@ function mockPrepare(request) {
       "cdBar",
       "cdMedPro",
     ].some((key) => `${normalized[key] ?? ""}`.trim() !== "");
+    const medType = `${normalized.sdMed ?? ""}`;
+    const requireField = (key) => {
+      if (`${normalized[key] ?? ""}`.trim() === "" && !ignoredFields.includes(key)) errors.push(`${key}不能为空`);
+    };
+    if (medType !== "5") { requireField("dose"); requireField("unitDose"); }
+    if (medType !== "3" && medType !== "5") requireField("dftUsage");
+    for (const [key, zero] of [["dose", false], ["dftDoseOnce", true], ["pricePur", true], ["priceSale", true]]) {
+      const value = `${normalized[key] ?? ""}`.trim();
+      if (value && (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || !Number.isFinite(Number(value)) || (zero ? Number(value) < 0 : Number(value) <= 0))) errors.push(`${key}必须是${zero ? "非负数" : "正数"}`);
+    }
+    if (`${normalized.unitSaleFactor ?? ""}`.trim() && (!/^\d+$/.test(`${normalized.unitSaleFactor}`) || Number(normalized.unitSaleFactor) <= 0)) errors.push("包装系数必须是正整数");
     if (hasProduct) {
       ["unitSale", "unitSaleFactor", "pricePur", "priceSale"].forEach(
         (key) => {

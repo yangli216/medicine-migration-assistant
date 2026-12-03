@@ -3,11 +3,30 @@ use crate::local_store::LocalStore;
 use crate::model::{BatchDetail, MigrationBatch, MigrationRow, PrepareBatchRequest};
 use crate::normalize::{apply_cost_merge_mapping, normalize, validate};
 use chrono::Utc;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 const MAX_BATCH_ROWS: usize = 10_000;
+
+fn excel_import_errors(source: &Map<String, Value>, normalized: &Map<String, Value>) -> Vec<String> {
+    let Some(audit_value) = source.get("_excelDoseAudit") else { return Vec::new(); };
+    let mut errors = Vec::new();
+    if normalized.get("fgMedRx").map(crate::normalize::value_text).unwrap_or_default().is_empty() {
+        errors.push("处方药标志未确认；请为Excel药品明确映射处方药/非处方药，不会按空值默认写入".into());
+    }
+    let audit_text = crate::normalize::value_text(audit_value);
+    if let Ok(audit) = serde_json::from_str::<Value>(&audit_text) {
+        let original = audit.get("originalDose").map(crate::normalize::value_text).unwrap_or_default();
+        if (original.contains('/') || original.contains('／'))
+            && normalized.get("spec").map(crate::normalize::value_text).unwrap_or_default().is_empty() {
+            errors.push("制剂规格不能为空；Excel复方选择单项剂量后仍须保留完整制剂规格".into());
+        }
+    } else {
+        errors.push("Excel剂量解析记录无效，请重新读取来源文件".into());
+    }
+    errors
+}
 
 pub fn prepare_batch(
     store: &LocalStore,
@@ -51,6 +70,7 @@ pub fn prepare_batch(
         }
         apply_cost_merge_mapping(&mut normalized, &request.cost_merge_mappings);
         let mut errors = validate(&normalized);
+        errors.extend(excel_import_errors(source, &normalized));
         errors.extend(crate::target_dictionary::validate_values(
             &normalized,
             dictionary_values,
@@ -413,7 +433,7 @@ fn phis27_identity_errors(
 #[cfg(test)]
 mod tests {
     use super::{
-        phis27_base_merge_key, phis27_identity_errors, prepare_batch, skip_invalid_rows,
+        excel_import_errors, phis27_base_merge_key, phis27_identity_errors, prepare_batch, skip_invalid_rows,
         source_duplicate_count,
     };
     use crate::local_store::LocalStore;
@@ -422,6 +442,19 @@ mod tests {
     use serde_json::Map;
     use std::collections::HashMap;
     use std::path::Path;
+
+    #[test]
+    fn excel_prescription_status_requires_an_explicit_mapping() {
+        let source = json!({"_excelDoseAudit":"{\"selectedIndex\":0}"}).as_object().unwrap().clone();
+        assert_eq!(excel_import_errors(&source, &Map::new()).len(), 1);
+        let confirmed = json!({"fgMedRx":"1"}).as_object().unwrap().clone();
+        assert!(excel_import_errors(&source, &confirmed).is_empty());
+        assert!(excel_import_errors(&Map::new(), &Map::new()).is_empty());
+        let compound = json!({"_excelDoseAudit":"{\"originalDose\":\"1/5\"}"}).as_object().unwrap().clone();
+        assert!(excel_import_errors(&compound, &confirmed).iter().any(|e| e.contains("制剂规格")));
+        let with_spec = json!({"fgMedRx":"1","spec":"1ml:5mg"}).as_object().unwrap().clone();
+        assert!(excel_import_errors(&compound, &with_spec).is_empty());
+    }
 
     #[test]
     fn phis27_duplicate_marker_is_read_safely() {
