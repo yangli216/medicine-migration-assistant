@@ -1,4 +1,5 @@
 use crate::target_system::TargetSystemClient;
+use chrono::Utc;
 use futures_util::{stream, StreamExt};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -142,32 +143,14 @@ pub async fn load(client_state: &TargetSystemClient) -> Result<TargetDictionaryC
     required_failures.sort();
 
     if !required_failures.is_empty() {
-        client_state.invalidate()?;
+        // Preserve the authenticated session and last good cache on a refresh failure.
         return Err(format!(
             "必需的新系统药品字典读取失败：{}",
             required_failures.join("；")
         ));
     }
 
-    let by_id = dictionaries
-        .iter()
-        .map(|dictionary| (dictionary.dic_id.as_str(), dictionary))
-        .collect::<HashMap<_, _>>();
-    let mut values = HashMap::new();
-    for (target_field, dictionary_id) in FIELD_BINDINGS {
-        if let Some(dictionary) = by_id.get(dictionary_id) {
-            values.insert(
-                (*target_field).to_string(),
-                dictionary
-                    .items
-                    .iter()
-                    .map(TargetDictionaryItem::target_value)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-                    .collect::<HashSet<_>>(),
-            );
-        }
-    }
+    let values = merge_dictionary_values(client_state.dictionary_values()?, &dictionaries);
     client_state.replace_dictionary_values(values)?;
 
     Ok(TargetDictionaryCatalog {
@@ -182,14 +165,36 @@ pub async fn load(client_state: &TargetSystemClient) -> Result<TargetDictionaryC
         message: format!(
             "已读取 {} 个新系统药品字典、{} 个有效字典项",
             dictionaries.len(),
-            dictionaries
-                .iter()
-                .map(|dictionary| dictionary.items.len())
-                .sum::<usize>()
+            dictionaries.iter().map(|dictionary| dictionary.items.len()).sum::<usize>()
         ),
         dictionaries,
         warnings,
     })
+}
+
+fn merge_dictionary_values(
+    mut values: HashMap<String, HashSet<String>>,
+    dictionaries: &[TargetDictionary],
+) -> HashMap<String, HashSet<String>> {
+    let by_id = dictionaries
+        .iter()
+        .map(|dictionary| (dictionary.dic_id.as_str(), dictionary))
+        .collect::<HashMap<_, _>>();
+    for (target_field, dictionary_id) in FIELD_BINDINGS {
+        if let Some(dictionary) = by_id.get(dictionary_id) {
+            values.insert(
+                (*target_field).to_string(),
+                dictionary
+                    .items
+                    .iter()
+                    .map(TargetDictionaryItem::target_value)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .collect::<HashSet<_>>(),
+            );
+        }
+    }
+    values
 }
 
 async fn fetch_dictionary(
@@ -203,7 +208,12 @@ async fn fetch_dictionary(
     let limit = MAX_DICTIONARY_ITEMS.to_string();
     let response = client
         .get(endpoint)
-        .query(&[("start", "0"), ("limit", limit.as_str())])
+        .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store")
+        .query(&[
+            ("start", "0"),
+            ("limit", limit.as_str()),
+            ("_refresh", Utc::now().timestamp_millis().to_string().as_str()),
+        ])
         .send()
         .await
         .map_err(|error| format!("请求失败：{error}"))?;
@@ -287,7 +297,7 @@ pub fn ensure_required_loaded(
                 .is_none_or(HashSet::is_empty)
         {
             return Err(format!(
-                "目标字典 {dictionary_id} 尚未加载，请重新执行 system 登录后再校验数据"
+                "目标字典 {dictionary_id} 尚未加载，请刷新 BBP 字典或重新登录后再校验数据"
             ));
         }
     }
@@ -296,10 +306,66 @@ pub fn ensure_required_loaded(
 
 #[cfg(test)]
 mod tests {
-    use super::{dictionary_id_for, ensure_required_loaded, load, validate_values};
+    use super::{dictionary_id_for, ensure_required_loaded, fetch_dictionary, load, merge_dictionary_values, validate_values, TargetDictionary};
     use crate::target_system::{login, TargetSystemClient, TargetSystemLoginRequest};
     use serde_json::json;
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn refresh_replaces_successful_values_and_retains_failed_optional_dictionaries() {
+        let old = HashMap::from([
+            ("sdDose".into(), HashSet::from(["old".into()])),
+            ("dftUsage".into(), HashSet::from(["100".into()])),
+        ]);
+        let dose: TargetDictionary = serde_json::from_value(json!({
+            "dicId":"rbmh.base.med.doseType","items":[{"key":"2","text":"胶囊剂"}]
+        })).unwrap();
+        let updated = merge_dictionary_values(old, &[dose]);
+        assert_eq!(updated["sdDose"], HashSet::from(["2".into()]));
+        assert_eq!(updated["dftUsage"], HashSet::from(["100".into()]));
+        assert!(!validate_values(json!({"sdDose":"old"}).as_object().unwrap(), &updated).is_empty());
+    }
+
+    #[test]
+    fn dictionary_refresh_makes_new_http_requests_and_observes_new_items() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let mut buffer = [0; 1024];
+                    let count = stream.read(&mut buffer).unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buffer[..count]);
+                }
+                requests.push(String::from_utf8(request).unwrap());
+                let mut items = vec![json!({"key":"1","text":"片剂"})];
+                if index == 1 { items.push(json!({"key":"2","text":"新增剂型"})); }
+                let body = json!({"dicId":"rbmh.base.med.doseType","total":items.len(),"items":items}).to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+            requests
+        });
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+        tauri::async_runtime::block_on(async {
+            let first = fetch_dictionary(&client, &base, "rbmh.base.med.doseType").await.unwrap();
+            let refreshed = fetch_dictionary(&client, &base, "rbmh.base.med.doseType").await.unwrap();
+            assert_eq!(first.items.len(), 1);
+            assert_eq!(refreshed.items.len(), 2);
+            assert_eq!(refreshed.items[1].key, "2");
+        });
+        for request in server.join().unwrap() {
+            assert!(request.contains("_refresh="));
+            assert!(request.to_lowercase().contains("cache-control: no-cache, no-store"));
+        }
+    }
 
     #[test]
     fn bindings_follow_hi_bd_med_dictionary_annotations() {

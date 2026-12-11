@@ -110,6 +110,7 @@ export function dictionaryRowsForField({
       count: bucket.count,
       medicines: bucket.medicines,
       appliedTarget,
+      staleTarget: explicitlyConfigured && !ignored && !convertedTarget ? configured[sourceValue] : "",
       suggestedTarget,
       suggestionConfidence: semanticMatch?.score || 0,
       suggestionReason: semanticMatch?.reason || "",

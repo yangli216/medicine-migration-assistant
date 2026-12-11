@@ -439,9 +439,58 @@ mod tests {
     use crate::local_store::LocalStore;
     use crate::model::{MigrationBatch, MigrationRow, PrepareBatchRequest};
     use serde_json::json;
-    use serde_json::Map;
+    use serde_json::{Map, Value};
     use std::collections::HashMap;
     use std::path::Path;
+
+    #[test]
+    fn excel_material_cost_merges_are_stored_per_normalized_type_and_rebuilt_independently() {
+        let store = LocalStore::open(Path::new(":memory:")).unwrap();
+        let source_rows = json!([
+            {"_sourceKey":"EXCEL:2","naMed":"测试医用诊疗","物品类型":"医用耗材",
+             "sdDose":"1","unitPre":"个","dose":"2","unitDose":"个","dftUsage":"100",
+             "fgMedRx":"2","_excelDoseAudit":"{\"originalDose\":\"2\"}"},
+            {"_sourceKey":"EXCEL:3","naMed":"测试物资耗材","物品类型":"物资耗材",
+             "sdDose":"1","unitPre":"支","dose":"2","unitDose":"支","dftUsage":"100",
+             "fgMedRx":"2","_excelDoseAudit":"{\"originalDose\":\"2\"}"}
+        ]);
+        let mut mappings = vec![json!({
+            "sourceField":"物品类型","targetField":"sdMed","transform":"TRIM",
+            "valueMappings":{"医用耗材":"5","物资耗材":"9"}
+        })];
+        for key in ["naMed", "sdDose", "unitPre", "dose", "unitDose", "dftUsage", "fgMedRx"] {
+            mappings.push(json!({"sourceField":key,"targetField":key,"transform":"TRIM"}));
+        }
+        let prepare = |key: &str, cost_mappings: Value| {
+            let request: PrepareBatchRequest = serde_json::from_value(json!({
+                "batchName":"Excel归并核对","sourceType":"FILE","sourceName":"test.xlsx",
+                "sourceDescription":"标准Excel","conflictStrategy":"INCREMENTAL",
+                "allowCreateFactory":false,"idempotencyKey":key,
+                "mappings":mappings,"costMergeMappings":cost_mappings,"rows":source_rows
+            })).unwrap();
+            prepare_batch(&store, request, &HashMap::new(), "tenant").unwrap()
+        };
+        let original_id = "6ae095f8b16e4b0001bab358";
+        let updated_id = "6ae095f8b16e4b0001bab359";
+        let first = prepare("cost-original", json!({"5":original_id,"9":original_id}));
+        assert_eq!(first.batch.valid_count, 2);
+        for row in &first.rows {
+            assert_eq!(row.normalized_data["idCstmg"], original_id);
+        }
+        assert_eq!(first.rows[0].normalized_data["sdMed"], "5");
+        assert_eq!(first.rows[1].normalized_data["sdMed"], "9");
+
+        // An explicit unset must fail validation; a new selection must use the new ID.
+        let second = prepare("cost-updated", json!({"5":"","9":updated_id}));
+        assert_ne!(first.batch.batch_id, second.batch.batch_id);
+        assert_eq!(second.rows[0].status, "INVALID");
+        assert!(second.rows[0].error_message.contains("费用归并"));
+        assert_eq!(second.rows[1].normalized_data["idCstmg"], updated_id);
+        assert_eq!(second.rows[1].status, "VALIDATED");
+        let original = store.load_batch(&first.batch.batch_id).unwrap();
+        assert_eq!(original.rows[1].normalized_data["idCstmg"], original_id);
+        assert!(second.audits.iter().all(|audit| audit.operation != "TRIAL_ROLLBACK"));
+    }
 
     #[test]
     fn excel_prescription_status_requires_an_explicit_mapping() {

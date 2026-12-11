@@ -1,6 +1,8 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
+  ArrowClockwise,
+  CircleNotch,
   ArrowCounterClockwise,
   CaretLeft,
   CaretRight,
@@ -399,6 +401,9 @@ export function DictionaryMappingEditor({
   onChange,
   onClear,
   onSaveSourceDictionary,
+  onRefreshTargetDictionaries,
+  refreshDisabled = false,
+  refreshBusy = false,
   rows,
   sourceDictionary,
   valueMappingsText,
@@ -434,6 +439,13 @@ export function DictionaryMappingEditor({
             </span>
           </div>
           <div>
+            {onRefreshTargetDictionaries && (
+              <button className="button button--secondary" type="button"
+                disabled={refreshDisabled} onClick={onRefreshTargetDictionaries}>
+                {refreshBusy ? <CircleNotch className="spin" size={16} /> : <ArrowClockwise size={16} />}
+                {refreshBusy ? "正在刷新…" : "刷新 BBP 字典"}
+              </button>
+            )}
             {sourceDictionary && onSaveSourceDictionary && (
               <button
                 className="button button--secondary"
@@ -462,6 +474,12 @@ export function DictionaryMappingEditor({
             </button>
           </div>
         </div>
+        {dictionary.refreshWarning && (
+          <div className="dictionary-load-note dictionary-load-note--warning" role="status">
+            <Warning size={16} weight="fill" />
+            <span>{dictionary.refreshWarning}</span>
+          </div>
+        )}
         {sourceDictionary?.loadStatus === "unavailable" && (
           <div className="dictionary-load-note dictionary-load-note--warning">
             <Warning size={16} weight="fill" />
@@ -545,6 +563,11 @@ export function DictionaryMappingEditor({
                   {item.sourceProperties && (
                     <small title={item.sourceProperties}>
                       {item.sourceProperties}
+                    </small>
+                  )}
+                  {item.staleTarget && (
+                    <small className="dictionary-stale-target">
+                      原目标编码 {item.staleTarget} 已失效，请重新选择
                     </small>
                   )}
                 </span>

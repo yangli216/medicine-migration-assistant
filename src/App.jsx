@@ -129,6 +129,11 @@ import {
   latestTargetTrialByRow,
 } from "./trialMigration";
 import { inventoryTrialCoverage } from "./inventoryTrialMigration";
+import { mergeRefreshedDictionaryCatalog, targetReferenceFingerprint } from "./targetDictionaryRefresh";
+import {
+  canRevalidateFactoryPolicy,
+  isUnmatchedFactoryError,
+} from "./factoryPolicy";
 
 function isPhis27Source(description) {
   return description.startsWith("二系列phis内置模板:");
@@ -150,6 +155,7 @@ export function App() {
   const inventoryTrialLock = useRef(false);
   const inventoryUndoLock = useRef(false);
   const noticeTimerRef = useRef(null);
+  const dictionaryRefreshLock = useRef(false);
   const costMergeMappingsRef = useRef({});
   const costMergeSaveQueueRef = useRef(Promise.resolve());
   const [runtime, setRuntime] = useState(
@@ -168,6 +174,7 @@ export function App() {
   const [targetAuth, setTargetAuth] = useState(null);
   const [editingTargetConnection, setEditingTargetConnection] = useState(false);
   const [dictionaryCatalog, setDictionaryCatalog] = useState(null);
+  const [dictionaryRefreshedAt, setDictionaryRefreshedAt] = useState("");
   const [costMergeCatalog, setCostMergeCatalog] = useState(null);
   const [costMergeMappings, setCostMergeMappings] = useState({});
   const [migrationType, setMigrationType] = useState("MEDICINE_BASE");
@@ -588,21 +595,26 @@ export function App() {
     setNotice(null);
   };
 
-  const notify = (message, tone = "success") => {
+  const notify = (message, tone = "success", factoryBatchId = "") => {
     if (noticeTimerRef.current) {
       window.clearTimeout(noticeTimerRef.current);
     }
-    setNotice({ message, tone });
+    setNotice({
+      message,
+      tone,
+      factoryBatchId: isUnmatchedFactoryError(message) ? factoryBatchId : "",
+    });
     const duration = tone === "danger" ? 15_000 : 4_000;
     noticeTimerRef.current = window.setTimeout(() => {
       noticeTimerRef.current = null;
       setNotice(null);
     }, duration);
   };
-  const fail = (error) =>
+  const fail = (error, factoryBatchId = "") =>
     notify(
       typeof error === "string" ? error : error?.message || `${error}`,
       "danger",
+      factoryBatchId,
     );
 
   function updateDatabaseConnectionList(saved) {
@@ -805,6 +817,7 @@ export function App() {
   }
 
   async function forgetTargetSystemConnection() {
+    if (dictionaryRefreshLock.current) return;
     await command("forget_target_system_connection");
     setTargetSystemUrl(initialTargetSystemUrl);
     setLoginTenantId("");
@@ -836,6 +849,7 @@ export function App() {
 
   async function loginTargetSystem(event) {
     event?.preventDefault();
+    if (dictionaryRefreshLock.current) return;
     const loginBaseUrl = targetSystemProbe?.baseUrl || targetSystemUrl;
     setBusy("target-system-login");
     try {
@@ -871,6 +885,7 @@ export function App() {
         persistedCostMerges.profile?.mappings,
       );
       setDictionaryCatalog(catalog);
+      setDictionaryRefreshedAt(new Date().toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }));
       setCostMergeCatalog(costMerges);
       applyCostMergeMappings(restoredCostMerges.mappings);
       setTargetAuth(result);
@@ -921,25 +936,90 @@ export function App() {
     setCostMergeMappings(nextMappings);
   }
 
-  function updateCostMergeMapping(articleKey, costMergeId) {
+  async function refreshTargetDictionaries() {
+    if (!targetAuth || dictionaryRefreshLock.current || prepareBatchLock.current ||
+        trialMigrationLock.current || migrationExecutionLock.current || busy) return;
+    dictionaryRefreshLock.current = true;
+    setBusy("dictionary-refresh");
+    try {
+      const [dictionaryResult, costResult] = await Promise.allSettled([
+        command("load_target_dictionaries"),
+        command("load_medicine_cost_merges"),
+      ]);
+      const errors = [];
+      const catalog = dictionaryResult.status === "fulfilled"
+        ? mergeRefreshedDictionaryCatalog(dictionaryCatalog, dictionaryResult.value)
+        : dictionaryCatalog;
+      const costs = costResult.status === "fulfilled" ? costResult.value : costMergeCatalog;
+      if (dictionaryResult.status === "rejected") errors.push(`标准字典刷新失败，保留上次数据：${dictionaryResult.reason?.message || dictionaryResult.reason}`);
+      if (costResult.status === "rejected") errors.push(`费用归并刷新失败，保留上次数据：${costResult.reason?.message || costResult.reason}`);
+      if (dictionaryResult.status === "rejected" && costResult.status === "rejected") {
+        return fail(errors.join("；"));
+      }
+      const articleTypes = catalog?.dictionaries.find((item) => item.dicId === "rbmh.base.med.articleType");
+      const restored = restoreCostMergeMappings(articleTypes?.items || [], costs?.items || [], costMergeMappingsRef.current);
+      const changed = targetReferenceFingerprint(dictionaryCatalog, costMergeCatalog, costMergeMappingsRef.current) !==
+        targetReferenceFingerprint(catalog, costs, restored.mappings);
+      setDictionaryCatalog(catalog);
+      setCostMergeCatalog(costs);
+      applyCostMergeMappings(restored.mappings);
+      const now = new Date().toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+      if (dictionaryResult.status === "fulfilled") setDictionaryRefreshedAt(now);
+      const invalidated = changed && canRevalidateFactoryPolicy(batchDetail);
+      if (invalidated) {
+        setBatchDetail(null);
+        setOverwritePreview(null);
+        setSelectedOverwriteRowIds([]);
+        if (step >= 5) setStep(4);
+      }
+      const warnings = dictionaryResult.status === "fulfilled" ? catalog.warnings || [] : [];
+      notify(
+        `${errors.length ? "部分数据已更新" : "BBP 字典已重新读取"}（${now}），现有字段和值映射已保留${invalidated ? "；字典已变化，请确认映射后重新校验，原试迁移已失效" : ""}${restored.staleCount ? `；${restored.staleCount} 项费用归并已失效，请重新选择` : ""}${warnings.length ? `；${warnings.length} 个字典读取异常：${warnings.join("；")}` : ""}${errors.length ? `；${errors.join("；")}` : ""}`,
+        errors.length || warnings.length || restored.staleCount ? "danger" : "success",
+      );
+    } catch (error) {
+      fail(error);
+    } finally {
+      dictionaryRefreshLock.current = false;
+      setBusy("");
+    }
+  }
+
+  async function updateCostMergeMapping(articleKey, costMergeId) {
+    if (
+      prepareBatchLock.current || trialMigrationLock.current ||
+      migrationExecutionLock.current || busy
+    ) return;
+    if (batchDetail && !canRevalidateFactoryPolicy(batchDetail)) {
+      return fail("本批次已执行目标写入，费用归并调整请在新批次中处理");
+    }
     const nextMappings = {
       ...costMergeMappingsRef.current,
       [articleKey]: costMergeId,
     };
     applyCostMergeMappings(nextMappings);
-    if (!targetAuth) return;
-    const request = {
-      baseUrl: targetAuth.baseUrl,
-      tenantId: targetAuth.tenantId,
-      mappings: nextMappings,
-    };
-    costMergeSaveQueueRef.current = costMergeSaveQueueRef.current
-      .catch(() => {})
-      .then(() => command("save_cost_merge_mapping_profile", { request }))
-      .then(
-        () => notify("费用归并映射已按当前新系统租户自动保存到本机"),
-        (error) => fail(`费用归并映射保存失败：${error?.message || error}`),
-      );
+    if (targetAuth) {
+      const request = {
+        baseUrl: targetAuth.baseUrl,
+        tenantId: targetAuth.tenantId,
+        mappings: nextMappings,
+      };
+      costMergeSaveQueueRef.current = costMergeSaveQueueRef.current
+        .catch(() => {})
+        .then(() => command("save_cost_merge_mapping_profile", { request }))
+        .then(
+          () => {
+            if (!batchDetail) notify("费用归并映射已按当前新系统租户自动保存到本机");
+          },
+          (error) => fail(`费用归并映射保存失败：${error?.message || error}`),
+        );
+    }
+    if (batchDetail) {
+      await revalidateMedicineBatch({
+        costMerges: nextMappings,
+        completionMessage: "费用归并已更新并重新校验",
+      });
+    }
   }
 
   function acceptData(data, name, options = {}) {
@@ -2158,8 +2238,14 @@ export function App() {
     }
   }
 
-  async function prepareBatch() {
-    if (prepareBatchLock.current) return;
+  async function prepareBatch({
+    factoryCreation = allowCreateFactory,
+    costMerges = costMergeMappings,
+    returnToExecution = false,
+    factoryPolicyChanged = false,
+    completionMessage = "",
+  } = {}) {
+    if (prepareBatchLock.current || dictionaryRefreshLock.current) return;
     const unresolvedDictionary = mappingStatuses.find(
       (status) => status.configured && status.dictionaryPending > 0,
     );
@@ -2261,10 +2347,10 @@ export function App() {
           sourceName: stableSourceName,
           sourceDescription: sourceDescription || query,
           conflictStrategy,
-          allowCreateFactory,
+          allowCreateFactory: factoryCreation,
           idempotencyKey: objectId(),
           mappings,
-          costMergeMappings,
+          costMergeMappings: costMerges,
           rows: preparedRows,
         },
       });
@@ -2275,13 +2361,53 @@ export function App() {
       );
       setOverwritePreview(null);
       setSelectedOverwriteRowIds([]);
-      notify(`校验完成：${detail.batch.validCount} 行可迁移`);
+      if (returnToExecution && detail.batch.validCount > 0) setStep(6);
+      notify(
+        completionMessage
+          ? `${completionMessage}：${detail.batch.validCount} 行可迁移，${detail.batch.validCount > 0 ? "请重新选择一行试迁移" : "请先修正校验失败的数据"}`
+          : factoryPolicyChanged
+          ? `已${factoryCreation ? "开启" : "关闭"}自动创建厂家并重新校验：${detail.batch.validCount} 行可迁移，${detail.batch.validCount > 0 ? "请重新选择一行试迁移" : "请先修正校验失败的数据"}`
+          : `校验完成：${detail.batch.validCount} 行可迁移`,
+      );
     } catch (error) {
       fail(error);
     } finally {
       prepareBatchLock.current = false;
       setBusy("");
     }
+  }
+
+  async function changeFactoryCreation(enabled, expectedBatchId = "") {
+    if (
+      prepareBatchLock.current ||
+      trialMigrationLock.current ||
+      migrationExecutionLock.current ||
+      busy
+    ) return;
+    if (expectedBatchId && expectedBatchId !== batchDetail?.batch.batchId) return;
+    if (batchDetail && !canRevalidateFactoryPolicy(batchDetail)) {
+      return fail("本批次已执行目标写入，不能重建批次修改厂家策略");
+    }
+    setAllowCreateFactory(enabled);
+    if (!batchDetail) return;
+    await revalidateMedicineBatch({
+      factoryCreation: enabled,
+      factoryPolicyChanged: true,
+    });
+  }
+
+  async function revalidateMedicineBatch(options) {
+    // Invalidate old trials/diffs immediately, including when preparation fails.
+    const returnToExecution = step === 6;
+    dismissNotice();
+    setBatchDetail(null);
+    setOverwritePreview(null);
+    setSelectedOverwriteRowIds([]);
+    setStep(5);
+    await prepareBatch({
+      ...options,
+      returnToExecution,
+    });
   }
 
   function openValidationFieldMapping(field, row) {
@@ -2347,7 +2473,7 @@ export function App() {
   }
 
   async function execute(failedOnly = false) {
-    if (!batchDetail || migrationExecutionLock.current) return;
+    if (!batchDetail || migrationExecutionLock.current || dictionaryRefreshLock.current) return;
     if (!tenantId.trim() || !operatorId.trim())
       return fail("请填写新系统租户 ID 和操作人 ID");
     const overwrite = batchDetail.batch.conflictStrategy === "OVERWRITE";
@@ -2377,7 +2503,7 @@ export function App() {
       setStep(6);
       notify(failedOnly ? "失败行重试完成" : "迁移执行完成");
     } catch (error) {
-      fail(error);
+      fail(error, batchDetail.batch.batchId);
     } finally {
       migrationExecutionLock.current = false;
       setBusy("");
@@ -2385,7 +2511,7 @@ export function App() {
   }
 
   async function trialMigrateRow(row) {
-    if (!batchDetail || trialMigrationLock.current) return;
+    if (!batchDetail || trialMigrationLock.current || dictionaryRefreshLock.current) return;
     if (!tenantId.trim() || !operatorId.trim())
       return fail("请先完成新系统认证并确认目标库连接");
     trialMigrationLock.current = true;
@@ -2406,9 +2532,10 @@ export function App() {
       notify(
         response.result.message,
         response.result.ok ? "success" : "danger",
+        batchDetail.batch.batchId,
       );
     } catch (error) {
-      fail(error);
+      fail(error, batchDetail.batch.batchId);
     } finally {
       trialMigrationLock.current = false;
       setTrialRowId("");
@@ -2452,9 +2579,13 @@ export function App() {
         historyCount={historyBatches.length}
         onOpenConnections={() => setConnectionManagerOpen(true)}
         onOpenHistory={openMigrationHistory}
+        onRefreshDictionaries={refreshTargetDictionaries}
+        dictionaryRefreshBusy={busy === "dictionary-refresh"}
+        dictionaryRefreshDisabled={Boolean(busy) || Boolean(trialRowId) || Boolean(inventoryTrialRowId)}
+        dictionaryRefreshedAt={dictionaryRefreshedAt}
       />
       <Stepper active={step} />
-      <main className="workspace">
+      <main className="workspace" inert={busy === "dictionary-refresh"} aria-busy={busy === "dictionary-refresh"}>
         <SystemConnectionScreen
           context={{
             busy,
@@ -2843,6 +2974,9 @@ export function App() {
             </div>
             {currentDictionary && currentSourceField && (
               <DictionaryMappingEditor
+                onRefreshTargetDictionaries={refreshTargetDictionaries}
+                refreshDisabled={Boolean(busy) || Boolean(trialRowId)}
+                refreshBusy={busy === "dictionary-refresh"}
                 dictionaryScopeLabel={currentDictionaryScopeLabel}
                 dictionary={currentDictionary}
                 field={currentField}
@@ -3034,6 +3168,10 @@ export function App() {
                         <SearchableSelect
                           ariaLabel={`${article.text || article.na}费用归并`}
                           value={costMergeMappings[articleKey] || ""}
+                          disabled={
+                            Boolean(busy) || Boolean(trialRowId) ||
+                            (Boolean(batchDetail) && !canRevalidateFactoryPolicy(batchDetail))
+                          }
                           onChange={(next) =>
                             updateCostMergeMapping(articleKey, next)
                           }
@@ -3104,16 +3242,21 @@ export function App() {
                     <small>
                       {isPhis27Source(sourceDescription)
                         ? "按 YK_YPCD.YPCD 关联 YK_CDDZ，厂家先迁入 HI_BD_FAC，商品再引用新厂家主键"
-                        : "关闭时该行失败，不会静默制造厂家脏数据"}
+                        : "找不到同名厂家时允许创建；调整后自动重新校验，需重新试迁移"}
                     </small>
                   </span>
                   <input
                     className="switch"
                     type="checkbox"
                     checked={allowCreateFactory}
-                    disabled={isPhis27Source(sourceDescription)}
+                    disabled={
+                      isPhis27Source(sourceDescription) ||
+                      Boolean(busy) ||
+                      Boolean(trialRowId) ||
+                      (Boolean(batchDetail) && !canRevalidateFactoryPolicy(batchDetail))
+                    }
                     onChange={(event) =>
-                      setAllowCreateFactory(event.target.checked)
+                      changeFactoryCreation(event.target.checked)
                     }
                   />
                 </label>
@@ -3319,6 +3462,7 @@ export function App() {
                 <SummaryCards batch={batchDetail.batch} />
                 <ValidationResults
                   detail={batchDetail}
+                  costMergeItems={costMergeCatalog?.items || []}
                   filter={validationResultFilter}
                   onFilterChange={setValidationResultFilter}
                   onEditField={openValidationFieldMapping}
@@ -3728,11 +3872,33 @@ export function App() {
                           </span>
                           <code>{row.idMed || "—"}</code>
                           <code>{row.idMedPro || "—"}</code>
-                          <span title={row.errorMessage}>
+                          <span className="factory-issue" title={row.errorMessage}>
+                            <small>
+                              本批费用归并（hi_bd_med.id_cstmg）：
+                              {costMergeCatalog?.items.find((cost) => cost.key === row.normalizedData?.idCstmg)?.text || "名称未匹配"}
+                              {` · ${row.normalizedData?.idCstmg || "未设置"}`}
+                            </small>
                             {row.errorMessage ||
                               (row.status === "SUCCESS"
                                 ? "直接写表完成"
                                 : "等待执行")}
+                            {isUnmatchedFactoryError(row.errorMessage || trialAudit?.message) &&
+                              !batchDetail.batch.allowCreateFactory &&
+                              canRevalidateFactoryPolicy(batchDetail) && (
+                                <>
+                                  {trialAudit?.result === "FAILED" && !row.errorMessage && (
+                                    <small>{trialAudit.message}</small>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="factory-policy-action"
+                                    disabled={Boolean(busy) || Boolean(trialRowId)}
+                                    onClick={() => changeFactoryCreation(true, batchDetail.batch.batchId)}
+                                  >
+                                    允许自动创建厂家
+                                  </button>
+                                </>
+                              )}
                           </span>
                           <span className="trial-row-action">
                             {trialAudit && (
@@ -3815,7 +3981,7 @@ export function App() {
               setExpertDictionaryFieldKey("");
             }}
           />
-          <aside className="expert-panel">
+          <aside className="expert-panel" inert={busy === "dictionary-refresh"}>
             <div className="expert-panel__header">
               <div>
                 <span className="eyebrow">专业模式</span>
@@ -3939,6 +4105,9 @@ export function App() {
                     status.sourceField && (
                       <div className="expert-dictionary-editor">
                         <DictionaryMappingEditor
+                          onRefreshTargetDictionaries={refreshTargetDictionaries}
+                          refreshDisabled={Boolean(busy) || Boolean(trialRowId)}
+                          refreshBusy={busy === "dictionary-refresh"}
                           dictionaryScopeLabel={currentDictionaryScopeLabel}
                           dictionary={status.dictionary}
                           field={status.field}
@@ -4028,6 +4197,19 @@ export function App() {
             <CheckCircle weight="fill" />
           )}
           <span className="toast__message">{notice.message}</span>
+          {notice.factoryBatchId &&
+            notice.factoryBatchId === batchDetail?.batch.batchId &&
+            !batchDetail.batch.allowCreateFactory &&
+            canRevalidateFactoryPolicy(batchDetail) && (
+              <button
+                type="button"
+                className="toast__action"
+                disabled={Boolean(busy) || Boolean(trialRowId)}
+                onClick={() => changeFactoryCreation(true, notice.factoryBatchId)}
+              >
+                允许自动创建厂家
+              </button>
+            )}
           {notice.tone === "danger" && (
             <button
               type="button"

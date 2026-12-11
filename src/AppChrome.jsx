@@ -1,5 +1,7 @@
 import {
   Check,
+  ArrowClockwise,
+  CircleNotch,
   Clock,
   ClockCounterClockwise,
   FirstAidKit,
@@ -44,6 +46,10 @@ export function Header({
   historyCount = 0,
   onOpenConnections,
   onOpenHistory,
+  onRefreshDictionaries,
+  dictionaryRefreshBusy = false,
+  dictionaryRefreshDisabled = false,
+  dictionaryRefreshedAt = "",
 }) {
   return (
     <header className="topbar">
@@ -57,12 +63,23 @@ export function Header({
         {runtime === "tauri-rust" ? "桌面版 · 本地运行" : "交互预览"}
       </span>
       <div className="topbar__spacer" />
-      <button className="connection-manager-trigger" onClick={onOpenConnections}>
+      {auth && onRefreshDictionaries && (
+        <button
+          className="connection-manager-trigger"
+          disabled={dictionaryRefreshDisabled}
+          onClick={onRefreshDictionaries}
+          title={`同步标准字典、频次和费用归并，保留当前映射${dictionaryRefreshedAt ? `；最近读取 ${dictionaryRefreshedAt}` : ""}`}
+        >
+          {dictionaryRefreshBusy ? <CircleNotch className="spin" size={18} /> : <ArrowClockwise size={18} />}
+          <span>{dictionaryRefreshBusy ? "正在刷新字典…" : "刷新 BBP 字典"}</span>
+        </button>
+      )}
+      <button className="connection-manager-trigger" onClick={onOpenConnections} disabled={dictionaryRefreshBusy}>
         <HardDrives size={18} weight="duotone" />
         <span>连接管理</span>
         <i>{connectionCount}</i>
       </button>
-      <button className="connection-manager-trigger" onClick={onOpenHistory}>
+      <button className="connection-manager-trigger" onClick={onOpenHistory} disabled={dictionaryRefreshBusy}>
         <ClockCounterClockwise size={18} weight="duotone" />
         <span>迁移历史</span>
         {historyCount > 0 && <i>{historyCount}</i>}

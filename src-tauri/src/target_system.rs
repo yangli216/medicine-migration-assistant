@@ -112,10 +112,6 @@ impl TargetSystemClient {
             .map_err(|_| "新系统字典缓存不可用，请重新启动工具".to_string())
     }
 
-    pub(crate) fn invalidate(&self) -> Result<(), String> {
-        self.begin_authentication(build_http_client()?)
-    }
-
     pub fn execution_identity(&self) -> Result<(String, String), String> {
         let session = self
             .authorized_session

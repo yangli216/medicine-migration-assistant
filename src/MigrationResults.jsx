@@ -70,6 +70,7 @@ export function DataTable({
 
 export function ValidationResults({
   detail,
+  costMergeItems = [],
   filter,
   onFilterChange,
   onEditField,
@@ -163,6 +164,11 @@ export function ValidationResults({
                   {statusMeta(row.status)[0]}
                 </span>
                 <div className="issue-list__message">
+                  <small className="issue-list__cost-merge">
+                    待写费用归并（hi_bd_med.id_cstmg）：
+                    {costMergeItems.find((item) => item.key === row.normalizedData?.idCstmg)?.text || "名称未匹配"}
+                    {` · ${row.normalizedData?.idCstmg || "未设置"}`}
+                  </small>
                   <p title={row.errorMessage || "字段、类型和条件规则均通过"}>
                     {row.errorMessage || "字段、类型和条件规则均通过"}
                   </p>

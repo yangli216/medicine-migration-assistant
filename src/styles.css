@@ -1994,6 +1994,11 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.dictionary-stale-target {
+  color: #a33939;
+  white-space: normal;
 }
 .dictionary-match-panel__heading > div:first-child {
   min-width: 0;
@@ -4844,6 +4849,43 @@ button:disabled {
 }
 .toast__close:hover {
   background: rgba(255, 255, 255, 0.18);
+}
+.toast__action {
+  flex-shrink: 0;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 6px;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.12);
+  font-weight: 600;
+}
+.result-table__row > .factory-issue {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.factory-policy-action {
+  border: 1px solid #b1d9cf;
+  border-radius: 5px;
+  padding: 4px 8px;
+  color: #126d5c;
+  background: #edf9f5;
+  font-size: 12px;
+  font-weight: 600;
+}
+.issue-list__cost-merge {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  margin-bottom: 4px;
+}
+@media (max-width: 600px) {
+  .toast { flex-wrap: wrap; }
+  .toast__message { flex-basis: calc(100% - 70px); }
 }
 .toast svg {
   color: #65dbbd;

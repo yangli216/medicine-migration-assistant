@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildFieldMappingStatuses } from "../src/fieldMappingStatus.js";
 import { findDictionaryItem } from "../src/dictionary.js";
+import { mergeRefreshedDictionaryCatalog, targetReferenceFingerprint } from "../src/targetDictionaryRefresh.js";
 
 const dictionary = {
   dicId: "dose",
@@ -17,6 +18,40 @@ const field = {
   required: true,
   dictionaryId: "dose",
 };
+
+test("a refreshed dictionary preserves confirmed mappings and flags removed codes without rewriting rules", () => {
+  const rules = { sdDose: { valueMappingsText: "CAP = 2\nINJ = 3" } };
+  const result = buildFieldMappingStatuses({
+    columnMetadata: {}, fields: [field], findDictionaryItem,
+    dictionariesById: { dose: { ...dictionary, items: [{ key: "2", text: "胶囊剂" }, { key: "4", text: "新增剂型" }] } },
+    mapping: { sdDose: "FORM_CODE" }, rows: [{ FORM_CODE: "CAP" }, { FORM_CODE: "INJ" }], rules,
+    sourceDictionaryItem: () => null, sourceDictionaryPropertySummary: () => "",
+  });
+  assert.equal(result[0].dictionaryHandled, 1);
+  assert.equal(result[0].dictionaryPending, 1);
+  assert.equal(result[0].dictionaryRows[0].appliedTarget, "2");
+  assert.equal(result[0].dictionaryRows[1].staleTarget, "3");
+  assert.equal(rules.sdDose.valueMappingsText, "CAP = 2\nINJ = 3");
+});
+
+test("refresh failure keeps optional dictionaries visibly stale and a later success replaces them", () => {
+  const old = { dictionaries: [dictionary, { dicId: "usage", items: [{ key: "100", text: "口服" }] }] };
+  const incoming = { dictionaries: [{ ...dictionary, items: [{ key: "4", text: "新增剂型" }] }], warnings: ["usage: HTTP 500"] };
+  const merged = mergeRefreshedDictionaryCatalog(old, incoming);
+  assert.equal(merged.dictionaries.find(d => d.dicId === "dose").items[0].key, "4");
+  assert.match(merged.dictionaries.find(d => d.dicId === "usage").refreshWarning, /暂用上次/);
+  assert.equal(old.dictionaries[1].refreshWarning, undefined);
+  const recovered = mergeRefreshedDictionaryCatalog(merged, { ...old, warnings: [] });
+  assert.equal(recovered.dictionaries.find(d => d.dicId === "usage").refreshWarning, undefined);
+});
+
+test("dictionary change detection ignores ordering and timestamps but includes target meanings and cost merge decisions", () => {
+  const old = { dictionaries: [dictionary] };
+  const reordered = { dictionaries: [{ ...dictionary, lastModify: Date.now(), items: [...dictionary.items].reverse() }] };
+  assert.equal(targetReferenceFingerprint(old), targetReferenceFingerprint(reordered));
+  assert.notEqual(targetReferenceFingerprint(old), targetReferenceFingerprint({ dictionaries: [{ ...dictionary, items: [{ key: "2", text: "不同含义" }] }] }));
+  assert.notEqual(targetReferenceFingerprint(old, null, { "5": "" }), targetReferenceFingerprint(old, null, { "5": "cost-id" }));
+});
 
 function statuses(valueMappingsText) {
   return buildFieldMappingStatuses({
